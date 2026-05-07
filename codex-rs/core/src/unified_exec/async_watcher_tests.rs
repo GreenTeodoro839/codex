@@ -10,6 +10,7 @@ use crate::session::tests::make_session_and_context_with_rx;
 use crate::unified_exec::UnifiedExecContext;
 use crate::unified_exec::UnifiedExecProcessManager;
 use crate::unified_exec::process::OutputBuffers;
+use crate::unified_exec::process_manager::CollectOutputOptions;
 use crate::unified_exec::process::UnifiedExecProcess;
 use codex_protocol::items::CommandExecutionStatus;
 use codex_protocol::items::TurnItem;
@@ -144,7 +145,7 @@ async fn completed_output_preserves_bytes_before_subscription(
     let model_output = UnifiedExecProcessManager::collect_output_until_deadline(
         process.output_handles(),
         /*pause_state*/ None,
-        Instant::now(),
+        CollectOutputOptions::until_deadline(Instant::now()),
     )
     .await;
     assert_eq!(model_output.to_bytes(), b"early\n");

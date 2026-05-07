@@ -402,7 +402,7 @@ async fn output_collection_stays_bounded_across_repeated_drains() {
     let collect = UnifiedExecProcessManager::collect_output_until_deadline(
         &output,
         /*pause_state*/ None,
-        Instant::now() + Duration::from_secs(5),
+        CollectOutputOptions::until_deadline(Instant::now() + Duration::from_secs(5)),
     );
     tokio::pin!(collect);
 
@@ -458,7 +458,7 @@ async fn output_collection_preserves_omissions_from_drained_buffer() {
     let collected = UnifiedExecProcessManager::collect_output_until_deadline(
         &output,
         /*pause_state*/ None,
-        Instant::now() + Duration::from_secs(1),
+        CollectOutputOptions::until_deadline(Instant::now() + Duration::from_secs(1)),
     )
     .await;
 

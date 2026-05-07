@@ -11,6 +11,10 @@ use crate::session::turn_context::TurnContext;
 use crate::tools::context::ExecCommandToolOutput;
 use crate::unified_exec::WriteStdinRequest;
 use crate::unified_exec::output::CapturedStream;
+use crate::unified_exec::process::OutputBuffers;
+use crate::unified_exec::process::OutputHandles;
+use crate::unified_exec::process_manager::CollectOutputOptions;
+use codex_exec_server::ExecOutputStream;
 use codex_exec_server::ExecProcess;
 use codex_exec_server::ExecProcessEventReceiver;
 use codex_exec_server::ExecProcessFuture;
@@ -35,6 +39,7 @@ use tokio::sync::Notify;
 use tokio::sync::watch;
 use tokio::time::Duration;
 use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 async fn test_session_and_turn() -> (Arc<Session>, Arc<TurnContext>) {
     let (session, turn) = make_session_and_context().await;
@@ -173,7 +178,7 @@ async fn exec_command_with_tty(
     let collected_output = UnifiedExecProcessManager::collect_output_until_deadline(
         process.output_handles(),
         Some(session.subscribe_elicitation_pause_state()),
-        deadline,
+        CollectOutputOptions::until_deadline(deadline),
     )
     .await;
     let wall_time = Instant::now().saturating_duration_since(started_at);
@@ -339,6 +344,44 @@ async fn write_stdin(
         .await
 }
 
+#[tokio::test]
+async fn collect_output_until_deadline_returns_after_first_output_for_empty_polls() {
+    const DELAYED_MARKER: &[u8] = b"delayed-unified-exec-marker";
+
+    let output: OutputHandles = OutputHandles {
+        output_buffer: Arc::new(tokio::sync::Mutex::new(OutputBuffers::default())),
+        output_notify: Arc::new(Notify::new()),
+        output_closed: tokio_util::sync::CancellationToken::new(),
+        cancellation_token: tokio_util::sync::CancellationToken::new(),
+        collection_finished: tokio_util::sync::CancellationToken::new(),
+        drain_policy: OutputDrainPolicy::BoundedAfterExit,
+    };
+
+    let delayed_output_buffer = Arc::clone(&output.output_buffer);
+    let delayed_output_notify = Arc::clone(&output.output_notify);
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        delayed_output_buffer
+            .lock()
+            .await
+            .push_chunk(ExecOutputStream::Stdout, DELAYED_MARKER);
+        delayed_output_notify.notify_waiters();
+    });
+
+    let start = Instant::now();
+    let collected = UnifiedExecProcessManager::collect_output_until_deadline(
+        &output,
+        /*pause_state*/ None,
+        CollectOutputOptions::until_first_output(start + Duration::from_secs(5)),
+    )
+    .await;
+
+    assert_eq!(collected.to_bytes(), DELAYED_MARKER);
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "empty polls should return soon after fresh output arrives instead of waiting for the full background timeout"
+    );
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unified_exec_persists_across_requests() -> anyhow::Result<()> {
     skip_if_sandbox!(Ok(()));
@@ -580,6 +623,39 @@ async fn unified_exec_timeouts() -> anyhow::Result<()> {
             .truncated_output(DEFAULT_MAX_OUTPUT_TOKENS)
             .contains(TEST_VAR_VALUE),
         "subsequent poll should retrieve output"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_write_stdin_polls_wait_up_to_background_timeout() -> anyhow::Result<()> {
+    skip_if_sandbox!(Ok(()));
+
+    const DELAYED_MARKER: &str = "delayed-unified-exec-marker";
+
+    let (session, turn) = test_session_and_turn().await;
+
+    let open_shell = exec_command(
+        &session, &turn, "bash -i", /*yield_time_ms*/ 2_500, /*workdir*/ None,
+    )
+    .await?;
+    let process_id = open_shell.process_id.expect("expected process id");
+
+    write_stdin(
+        &session,
+        &turn,
+        process_id,
+        &format!("sleep 5.5 && echo {DELAYED_MARKER}\n"),
+        /*yield_time_ms*/ 10,
+    )
+    .await?;
+
+    let out = write_stdin(&session, &turn, process_id, "", /*yield_time_ms*/ 100).await?;
+
+    assert!(
+        out.truncated_output(DEFAULT_MAX_OUTPUT_TOKENS).contains(DELAYED_MARKER),
+        "empty polls should stay open long enough to capture output that arrives after 5 seconds"
     );
 
     Ok(())
@@ -997,7 +1073,7 @@ async fn unified_exec_uses_remote_exec_server_when_configured() -> anyhow::Resul
     let collected = UnifiedExecProcessManager::collect_output_until_deadline(
         process.output_handles(),
         /*pause_state*/ None,
-        Instant::now() + Duration::from_millis(2_500),
+        CollectOutputOptions::until_deadline(Instant::now() + Duration::from_millis(2_500)),
     )
     .await
     .to_bytes_with_omission_marker();
@@ -1022,6 +1098,7 @@ async fn stdin_approval_preserves_the_reviewed_terminal() -> anyhow::Result<()> 
         codex_login::CodexAuth::from_api_key("Test API Key"),
         Vec::new(),
         |config| {
+            config.background_terminal_max_timeout = MIN_EMPTY_YIELD_TIME_MS;
             config.features.enable(Feature::WriteStdinApproval).unwrap();
             config.permissions.approval_policy =
                 crate::config::Constrained::allow_any(AskForApproval::OnRequest);

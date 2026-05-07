@@ -157,7 +157,7 @@ pub(super) fn create_write_stdin_tool(context: ShellToolContext) -> ToolSpec {
         (
             "yield_time_ms".to_string(),
             JsonSchema::number(Some(
-                "Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls wait 5000-300000 ms by default.".to_string(),
+"Wait before yielding output. Non-empty writes default to 250 ms and cap at 30000 ms; empty polls can wait up to the configured background terminal timeout and return as soon as output arrives.".to_string(),
             )),
         ),
         ("max_output_tokens".to_string(), context.max_output_tokens()),

@@ -49,7 +49,6 @@ use crate::tools::sandboxing::ToolError;
 use crate::unified_exec::ExecCommandRequest;
 use crate::unified_exec::MAX_UNIFIED_EXEC_PROCESSES;
 use crate::unified_exec::MAX_YIELD_TIME_MS;
-use crate::unified_exec::MIN_EMPTY_YIELD_TIME_MS;
 use crate::unified_exec::MIN_YIELD_TIME_MS;
 use crate::unified_exec::ProcessEntry;
 use crate::unified_exec::ProcessIdReservation;
@@ -110,6 +109,28 @@ const LATE_NETWORK_DENIAL_GRACE_PERIOD: Duration = Duration::from_millis(100);
 const POST_EXIT_CLOSE_WAIT_CAP: Duration = Duration::from_millis(50);
 const MAX_STDIN_APPROVAL_BYTES: usize = 8_000;
 const INTERRUPT: &str = "\u{3}";
+
+#[derive(Clone, Copy)]
+pub(super) struct CollectOutputOptions {
+    deadline: Instant,
+    return_after_first_output: bool,
+}
+
+impl CollectOutputOptions {
+    pub(super) fn until_deadline(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            return_after_first_output: false,
+        }
+    }
+
+    pub(super) fn until_first_output(deadline: Instant) -> Self {
+        Self {
+            deadline,
+            return_after_first_output: true,
+        }
+    }
+}
 
 /// Test-only override for deterministic unified exec process IDs.
 ///
@@ -771,7 +792,7 @@ impl UnifiedExecProcessManager {
             output = Self::collect_output_until_deadline(
                 process.output_handles(),
                 delivery,
-                deadline,
+                CollectOutputOptions::until_deadline(deadline),
             ) => Some(output),
         } {
             output
@@ -1142,20 +1163,31 @@ impl UnifiedExecProcessManager {
             }
         }
 
-        let yield_time_ms = {
-            // Empty polls use configurable background timeout bounds. Non-empty
-            // writes keep a fixed max cap so interactive stdin remains responsive.
-            let time_ms = request.yield_time_ms.max(MIN_YIELD_TIME_MS);
-            if !has_input {
-                time_ms.clamp(MIN_EMPTY_YIELD_TIME_MS, self.max_write_stdin_yield_time_ms)
-            } else {
-                time_ms.min(MAX_YIELD_TIME_MS)
-            }
+        let empty_poll = request.input.is_empty();
+        let yield_time_ms = if empty_poll {
+            // Empty polls should wait up to the configured background timeout
+            // so a single tool call can bridge longer silent periods without
+            // bouncing back to the model every few seconds.
+            self.max_write_stdin_yield_time_ms
+        } else {
+            // Non-empty writes keep a fixed max cap so interactive stdin
+            // remains responsive after sending input.
+            request
+                .yield_time_ms
+                .clamp(MIN_YIELD_TIME_MS, MAX_YIELD_TIME_MS)
         };
         let start = Instant::now();
         let deadline = start + Duration::from_millis(yield_time_ms);
-        let collected_output =
-            Self::collect_output_until_deadline(&output, pause_state, deadline).await;
+        let collected_output = Self::collect_output_until_deadline(
+            &output,
+            pause_state,
+            if empty_poll {
+                CollectOutputOptions::until_first_output(deadline)
+            } else {
+                CollectOutputOptions::until_deadline(deadline)
+            },
+        )
+        .await;
         let wall_time = Instant::now().saturating_duration_since(start);
 
         let original_token_count = usize::try_from(approx_tokens_from_byte_count(
@@ -1681,14 +1713,16 @@ impl UnifiedExecProcessManager {
     pub(super) async fn collect_output_until_deadline<const MAX_BYTES: usize>(
         output: &OutputHandles<MAX_BYTES>,
         mut pause_state: Option<watch::Receiver<bool>>,
-        mut deadline: Instant,
+        options: CollectOutputOptions,
     ) -> HeadTailBuffer<MAX_BYTES> {
         enum StopReason {
+            FirstOutput,
             OutputClosed,
             Deadline,
             PostExitDeadline,
         }
 
+        let mut deadline = options.deadline;
         let OutputHandles {
             output_buffer,
             output_notify,
@@ -1749,6 +1783,9 @@ impl UnifiedExecProcessManager {
 
             collected.push_buffer(drained_output);
 
+            if options.return_after_first_output && collected.total_bytes() > 0 {
+                break StopReason::FirstOutput;
+            }
             if Instant::now() >= deadline {
                 break StopReason::Deadline;
             }
@@ -1758,6 +1795,7 @@ impl UnifiedExecProcessManager {
         span.record(
             "stop_reason",
             match stop_reason {
+                StopReason::FirstOutput => "first_output",
                 StopReason::OutputClosed => "output_closed",
                 StopReason::Deadline => "deadline",
                 StopReason::PostExitDeadline => "post_exit_deadline",
@@ -1805,8 +1843,12 @@ impl UnifiedExecProcessManager {
                 process.fail_and_terminate(err.to_string());
             }
         }
-        Self::collect_output_until_deadline(process.output_handles(), delivery, drain_deadline)
-            .await
+        Self::collect_output_until_deadline(
+            process.output_handles(),
+            delivery,
+            CollectOutputOptions::until_deadline(drain_deadline),
+        )
+        .await
     }
 
     async fn wait_while_paused(receiver: &mut watch::Receiver<bool>) -> Duration {
