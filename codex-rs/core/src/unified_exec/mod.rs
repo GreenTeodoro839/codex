@@ -46,6 +46,7 @@ use crate::tools::network_approval::DeferredNetworkApproval;
 use codex_core_plugins::PluginMetricsSidecar;
 
 mod async_watcher;
+pub(crate) mod background;
 mod command_sessions;
 mod errors;
 mod oneshot;
@@ -195,6 +196,7 @@ impl Drop for ProcessIdReservation {
 pub(crate) struct UnifiedExecProcessManager {
     pub(crate) startup_publications: TaskTracker,
     process_store: Mutex<ProcessStore>,
+    background_tasks: Mutex<HashMap<i32, background::BackgroundTask>>,
     max_write_stdin_yield_time_ms: u64,
 }
 
@@ -203,6 +205,7 @@ impl UnifiedExecProcessManager {
         Self {
             startup_publications: TaskTracker::new(),
             process_store: Mutex::new(ProcessStore::default()),
+            background_tasks: Mutex::new(HashMap::new()),
             max_write_stdin_yield_time_ms: max_write_stdin_yield_time_ms
                 .max(MIN_EMPTY_YIELD_TIME_MS),
         }
@@ -216,6 +219,7 @@ impl Default for UnifiedExecProcessManager {
 }
 
 struct ProcessEntry {
+    background: bool,
     process: Arc<UnifiedExecProcess>,
     plugin_metrics_sidecar: Option<SharedPluginMetricsSidecar>,
     call_id: String,

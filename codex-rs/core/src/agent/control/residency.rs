@@ -431,6 +431,8 @@ async fn is_unloadable(thread: &CodexThread) -> bool {
             | AgentStatus::Interrupted
     ) && !thread.has_active_turn().await
         && !thread.session.has_outstanding_durable_sleep()
+        && !thread.session.input_queue.has_pending_background().await
+        && thread.list_background_terminals().await.is_empty()
         && !thread.session.input_queue.has_trigger_turn_mailbox_items()
 }
 

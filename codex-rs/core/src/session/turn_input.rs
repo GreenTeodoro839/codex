@@ -974,7 +974,8 @@ impl Session {
         if active_turn.is_some() || self.turn_starts_closed() {
             return None;
         }
-        let from_recorded_mail = !self.input_queue.has_pending_mailbox_items();
+        let has_background = self.input_queue.has_pending_background().await;
+        let from_recorded_mail = !has_background && !self.input_queue.has_pending_mailbox_items();
         if from_recorded_mail {
             let mut state = self.state.lock().await;
             // An intervening turn may already have sampled the durable injection.
@@ -988,6 +989,7 @@ impl Session {
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items();
         if !has_trigger_turn
+            && !has_background
             && !self.has_outstanding_durable_sleep()
             && !self.should_wake_on_agent_messages().await
         {
@@ -1001,7 +1003,7 @@ impl Session {
         }
         // Explicit follow-ups and terminal child results finish already-admitted work.
         // Ordinary messages still need admission, even when their writes are tracked.
-        let admission = if has_trigger_turn
+        let admission = if has_trigger_turn || has_background
             || self
                 .input_queue
                 .has_mailbox_items_matching(crate::PendingAgentMessage::is_terminal_result)
@@ -1056,10 +1058,12 @@ impl Session {
             return None;
         }
         let has_trigger_turn = self.input_queue.has_trigger_turn_mailbox_items();
+        let has_background = self.input_queue.has_pending_background().await;
         let state = self.state.lock().await;
         let configuration = &state.session_configuration;
         if (self.enabled(Feature::WakeOnAgentMessages)
             && !has_trigger_turn
+            && !has_background
             && !self.has_outstanding_durable_sleep()
             && !TurnStartKind::Automatic
                 .permits_mode(configuration.step_settings.collaboration_mode.mode))

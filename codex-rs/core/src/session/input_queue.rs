@@ -203,6 +203,7 @@ pub(crate) struct InputQueue {
     activity_tx: watch::Sender<InputQueueActivity>,
     controller: Option<(ThreadId, Arc<dyn AgentControl>, watch::Receiver<bool>)>,
     mailbox_pending_mails: StdMutex<VecDeque<PendingMailboxCommunication>>,
+    background_pending: StdMutex<Vec<TurnInput>>,
     publication: Semaphore,
     pub(super) pending_work_wake: Notify,
 }
@@ -261,6 +262,7 @@ impl InputQueue {
             activity_tx,
             controller: None,
             mailbox_pending_mails: StdMutex::new(VecDeque::new()),
+            background_pending: StdMutex::new(Vec::new()),
             publication: Semaphore::new(/*permits*/ 1),
             pending_work_wake: Notify::new(),
         }
@@ -372,6 +374,32 @@ impl InputQueue {
                 .controller
                 .as_ref()
                 .is_some_and(|(_, _, updates)| *updates.borrow())
+    }
+
+    /// Background events wait for the next turn; they never preempt active sampling.
+    pub(crate) async fn enqueue_background(&self, input: TurnInput) {
+        self.background_pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(input);
+        self.pending_work_wake.notify_one();
+    }
+
+    pub(crate) async fn has_pending_background(&self) -> bool {
+        !self
+            .background_pending
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
+    pub(crate) async fn drain_background(&self) -> Vec<TurnInput> {
+        std::mem::take(
+            &mut *self
+                .background_pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
     }
 
     pub(crate) fn has_trigger_turn_mailbox_items(&self) -> bool {

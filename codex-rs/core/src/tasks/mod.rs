@@ -379,7 +379,8 @@ impl Session {
         self.bind_realtime_handoffs_to_turn(&input, &turn_context.sub_id)
             .await;
         // Keep mail in its queue until a turn owns it. Suspension can save it if it wins this lock.
-        let pending_items = self.input_queue.drain_mailbox_input_items();
+        let mut pending_items = self.input_queue.drain_mailbox_input_items();
+        pending_items.extend(self.input_queue.drain_background().await);
         // A follow-up can carry injections from a previous turn. Claim their IDs before admission.
         for input in &pending_items {
             if let TurnInput::ResponseItem(item) = input
@@ -541,7 +542,10 @@ impl Session {
         // Read the routing options now and leave the mail queued until turn registration.
         let wake_options = self.input_queue.pending_wake_options();
         let triggered = wake_options.is_some();
-        let start_options = wake_options.unwrap_or(previous_options);
+        let mut start_options = wake_options.unwrap_or(previous_options);
+        if self.input_queue.has_pending_background().await {
+            start_options.turn_trigger = Some("background_task".to_string());
+        }
         let options = NewTurnContextOptions {
             client_turn_id: None,
             direct_only_tool_namespaces: start_options.direct_only_tool_namespaces,

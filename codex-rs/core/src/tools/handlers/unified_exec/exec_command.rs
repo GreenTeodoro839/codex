@@ -212,8 +212,20 @@ impl ExecCommandHandler {
             call_id.to_string(),
         );
         let turn_environment = selected_executor(&environments, &step_context)?;
-        let parsed =
+        let mut parsed =
             ParsedExecCommand::parse(&arguments, &session, &step_context, turn_environment)?;
+        if let Some(background) = &parsed.args.background {
+            background
+                .validate()
+                .map_err(FunctionCallError::RespondToModel)?;
+            if matches!(self.lifetime, ExecCommandLifetime::OneShot) {
+                return Err(FunctionCallError::RespondToModel(
+                    "Background tasks require unified_exec".into(),
+                ));
+            }
+            parsed.args.yield_time_ms = 250;
+        }
+        let background = parsed.args.background.clone();
         maybe_emit_implicit_skill_invocation(
             &session,
             &step_context,
@@ -306,7 +318,15 @@ impl ExecCommandHandler {
             None => manager.exec_command(request, &context).await,
         };
         match result {
-            Ok(response) => {
+            Ok(mut response) => {
+                if let Some(options) = background
+                    && let Some(id) = response.process_id
+                {
+                    match manager.background(&session, id, options).await {
+                        Ok(()) => response.raw_output.text.push_str("\nBackground task registered. Completion will automatically resume this conversation. Do not poll; finish your turn while waiting. Use background_tasks to inspect or stop it on request.\n"),
+                        Err(error) => response.raw_output.text.push_str(&format!("\nThe command started, but automatic background supervision could not be registered: {error}. The session ID above remains valid; do not start the command again.\n")),
+                    }
+                }
                 let tags = [shell_snapshot_mode_tag(&session)];
                 step_context.session_telemetry.counter(
                     EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC,
@@ -369,9 +389,13 @@ fn one_shot_exec_command_spec(spec: ToolSpec) -> ToolSpec {
         "Runs a command to completion and returns its output. The process is terminated on timeout or cancellation and cannot be resumed.",
         1,
     );
+    if let Some(index) = spec.description.find(" For long builds,") {
+        spec.description.truncate(index);
+    }
     let properties = spec.parameters.properties.get_or_insert_default();
     properties.remove("tty");
     properties.remove("yield_time_ms");
+    properties.remove("background");
     properties.insert(
         "timeout_ms".to_string(),
         JsonSchema::number(Some(

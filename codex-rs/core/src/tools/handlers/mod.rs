@@ -1,5 +1,6 @@
 pub(crate) mod apply_patch;
 pub(crate) mod apply_patch_spec;
+pub(crate) mod background_tasks;
 mod config;
 mod current_time;
 mod dynamic;

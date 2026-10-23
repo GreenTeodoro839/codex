@@ -92,6 +92,8 @@ enum StartupHandoff {
 /// Unified wrapper over directly spawned PTY sessions and exec-server-backed
 /// processes.
 pub(crate) struct UnifiedExecProcess {
+    /// Set after final output and deferred policy checks have been published.
+    pub(super) completion_published: CancellationToken,
     process_handle: ProcessHandle,
     startup_handoff: OnceLock<StartupHandoff>,
     output_tx: broadcast::Sender<Vec<u8>>,
@@ -141,6 +143,7 @@ impl UnifiedExecProcess {
         Self {
             process_handle,
             startup_handoff: OnceLock::new(),
+            completion_published: CancellationToken::new(),
             output_tx,
             output,
             output_drained,

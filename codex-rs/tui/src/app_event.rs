@@ -1504,6 +1504,22 @@ pub(crate) enum AppEvent {
         request_id: Uuid,
         names: Option<Vec<String>>,
     },
+    OpenBackgroundTasks,
+    RefreshBackgroundTaskCounts {
+        thread_id: ThreadId,
+    },
+    BackgroundTaskCounts {
+        thread_id: ThreadId,
+        monitors: usize,
+    },
+    StopBackgroundTask {
+        thread_id: ThreadId,
+        process_id: String,
+    },
+    BackgroundTaskStopFailed {
+        thread_id: ThreadId,
+        message: String,
+    },
 
     StartMcpLogin {
         name: String,

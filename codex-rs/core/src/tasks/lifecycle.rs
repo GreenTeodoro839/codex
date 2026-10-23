@@ -68,7 +68,9 @@ impl Session {
                 cause
             }
         };
-        if self.input_queue.has_trigger_turn_mailbox_items() {
+        if self.input_queue.has_trigger_turn_mailbox_items()
+            || self.input_queue.has_pending_background().await
+        {
             return;
         }
 

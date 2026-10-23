@@ -490,6 +490,28 @@ class AutomationSnapshot(BaseModel):
     rrule: str
 
 
+class BackgroundTaskInfo(BaseModel):
+    model_config = ConfigDict(
+        populate_by_name=True,
+    )
+    command: str
+    completed_at: Annotated[int | None, Field(alias="completedAt")] = None
+    exit_code: Annotated[int | None, Field(alias="exitCode")] = None
+    id: str
+    kind: str
+    label: str
+    output: Annotated[
+        str,
+        Field(
+            description="Bounded output tail. The normal command transcript remains available separately."
+        ),
+    ]
+    process_id: Annotated[str, Field(alias="processId")]
+    started_at: Annotated[int, Field(alias="startedAt")]
+    status: str
+
+
+
 class BedrockProviderId(Enum):
     amazon_bedrock = "amazon-bedrock"
     amazon_bedrock_runtime = "amazon-bedrock-runtime"

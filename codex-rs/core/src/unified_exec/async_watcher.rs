@@ -216,6 +216,7 @@ pub(crate) fn exit_watcher(
             )
             .await;
         }
+        process.completion_published.cancel();
     }
 }
 
