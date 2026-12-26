@@ -49,10 +49,7 @@ impl ToolExecutor<ToolInvocation> for BackgroundTasksHandler {
             output_schema: None,
         })
     }
-    fn handle<'a>(&'a self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'a>
-    where
-        ToolInvocation: 'a,
-    {
+    fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
         Box::pin(async move {
             let ToolPayload::Function { arguments } = &invocation.payload else {
                 return Err(FunctionCallError::RespondToModel(

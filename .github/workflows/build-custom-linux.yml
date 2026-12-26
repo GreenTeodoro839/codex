@@ -114,8 +114,9 @@ jobs:
           echo "RUSTC_WRAPPER=${wrapper}" >> "${GITHUB_ENV}"
           echo "CARGO_BUILD_RUSTC_WRAPPER=${wrapper}" >> "${GITHUB_ENV}"
 
-      - name: Cache Cargo registry and git deps
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      - name: Restore Cargo registry and git deps cache
+        id: cache_cargo_reg
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: |
             ${{ env.CARGO_HOME }}/registry/index
@@ -125,8 +126,9 @@ jobs:
           restore-keys: |
             custom-cargo-reg-
 
-      - name: Cache sccache
-        uses: actions/cache@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+      - name: Restore sccache
+        id: cache_sccache
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
         with:
           path: ${{ env.SCCACHE_DIR }}
           key: custom-sccache-${{ inputs.mode }}-${{ inputs.include_companions }}-${{ hashFiles('codex-rs/Cargo.lock', 'codex-rs/rust-toolchain.toml') }}-${{ github.run_id }}
@@ -348,3 +350,22 @@ jobs:
         if: always()
         shell: bash
         run: sccache --show-stats || true
+
+      - name: Save Cargo registry cache
+        if: always() && !cancelled() && steps.cache_cargo_reg.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: |
+            ${{ env.CARGO_HOME }}/registry/index
+            ${{ env.CARGO_HOME }}/registry/cache
+            ${{ env.CARGO_HOME }}/git/db
+          key: custom-cargo-reg-${{ hashFiles('codex-rs/Cargo.lock', 'codex-rs/rust-toolchain.toml') }}
+
+      - name: Save sccache (even on failure)
+        if: always() && !cancelled()
+        continue-on-error: true
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5.0.4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: custom-sccache-${{ inputs.mode }}-${{ inputs.include_companions }}-${{ hashFiles('codex-rs/Cargo.lock', 'codex-rs/rust-toolchain.toml') }}-${{ github.run_id }}
