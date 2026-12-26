@@ -351,9 +351,9 @@ async fn collect_output_until_deadline_returns_after_first_output_for_empty_poll
     let output: OutputHandles = OutputHandles {
         output_buffer: Arc::new(tokio::sync::Mutex::new(OutputBuffers::default())),
         output_notify: Arc::new(Notify::new()),
-        output_closed: tokio_util::sync::CancellationToken::new(),
-        cancellation_token: tokio_util::sync::CancellationToken::new(),
-        collection_finished: tokio_util::sync::CancellationToken::new(),
+        output_closed: CancellationToken::new(),
+        cancellation_token: CancellationToken::new(),
+        collection_finished: CancellationToken::new(),
         drain_policy: OutputDrainPolicy::BoundedAfterExit,
     };
 
