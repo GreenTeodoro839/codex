@@ -1260,12 +1260,12 @@ impl App {
                     use crate::bottom_pane::background_tasks::{BackgroundTasksView, TaskViewState};
                     let state = Arc::new(std::sync::Mutex::new(TaskViewState::default()));
                     let cancel = tokio_util::sync::CancellationToken::new();
+                    let events = self.app_event_tx.clone();
                     self.chat_widget.show_background_tasks(BackgroundTasksView::new(
-                        Arc::clone(&state), cancel.clone(), self.app_event_tx.clone(), thread_id,
+                        Arc::clone(&state), cancel.clone(), events.clone(), thread_id,
                     ));
                     let handle = app_server.request_handle();
                     let frame = tui.frame_requester();
-                    let events = self.app_event_tx.clone();
                     tokio::spawn(async move {
                         loop {
                             let request = ClientRequest::ThreadBackgroundTerminalsList {
