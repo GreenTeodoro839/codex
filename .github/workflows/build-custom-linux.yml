@@ -19,6 +19,10 @@ on:
         description: "Run write_schema_fixtures.py and upload regenerated app-server schemas as artifact (check-and-test mode)"
         type: boolean
         default: false
+      package_version:
+        description: "Workspace version to stamp in codex-rs/Cargo.toml (avoids 0.0.0 client_version filtering out models)"
+        type: string
+        default: "0.181.0"
 
 permissions:
   contents: read
@@ -250,6 +254,32 @@ jobs:
         with:
           target: x86_64-unknown-linux-musl
 
+      - name: Stamp workspace package version in codex-rs/Cargo.toml
+        if: ${{ inputs.mode != 'check-and-test' }}
+        shell: bash
+        env:
+          PACKAGE_VERSION: ${{ inputs.package_version || '0.181.0' }}
+        run: |
+          set -euo pipefail
+          python3 - << 'PY'
+          import os, re
+          from pathlib import Path
+
+          version = os.environ["PACKAGE_VERSION"].strip()
+          assert re.fullmatch(r"\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?", version), f"Invalid version: {version}"
+          path = Path("Cargo.toml")
+          text = path.read_text(encoding="utf-8")
+          new_text, count = re.subn(
+              r'(\[workspace\.package\]\nversion\s*=\s*)"[^"]+"',
+              rf'\g<1>"{version}"',
+              text,
+              count=1,
+          )
+          assert count == 1, "Failed to locate [workspace.package] version in codex-rs/Cargo.toml"
+          path.write_text(new_text, encoding="utf-8")
+          print(f"Stamped codex-rs/Cargo.toml [workspace.package] version = {version}")
+          PY
+
       - name: Configure release profile overrides for GitHub runner RAM/time
         if: ${{ inputs.mode != 'check-and-test' }}
         shell: bash
@@ -316,12 +346,18 @@ jobs:
           fi
           chmod +x "${stage}/bin/"* "${stage}/codex-resources/bwrap"
 
-          # Verify static binary runs cleanly
+          # Verify static binary runs cleanly and reports stamped version
           file "${stage}/bin/codex"
-          "${stage}/bin/codex" --version
+          version_out="$("${stage}/bin/codex" --version)"
+          echo "${version_out}"
+          if [[ "${version_out}" == *"0.0.0"* ]]; then
+            echo "::error::Binary still reports placeholder 0.0.0 version!" >&2
+            exit 1
+          fi
 
           cat > "${stage}/BUILD_INFO.txt" <<EOF
           commit=$(git rev-parse HEAD)
+          version=${{ inputs.package_version || '0.181.0' }}
           mode=${{ inputs.mode }}
           target=${TARGET_MUSL}
           bwrap_sha256=${CODEX_BWRAP_SHA256}
