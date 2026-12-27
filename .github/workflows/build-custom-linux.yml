@@ -20,9 +20,9 @@ on:
         type: boolean
         default: false
       package_version:
-        description: "Workspace version to stamp in codex-rs/Cargo.toml (avoids 0.0.0 client_version filtering out models)"
+        description: "Workspace version override, or 'auto' to derive from source Cargo.toml / nearest upstream rust-v* tag / bundled models.json"
         type: string
-        default: "0.181.0"
+        default: "auto"
 
 permissions:
   contents: read
@@ -79,6 +79,7 @@ jobs:
 
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
+          fetch-depth: 100
           persist-credentials: false
 
       - name: Configure build paths and Cargo home
@@ -254,30 +255,139 @@ jobs:
         with:
           target: x86_64-unknown-linux-musl
 
-      - name: Stamp workspace package version in codex-rs/Cargo.toml
+      - name: Resolve and stamp workspace package version from source
         if: ${{ inputs.mode != 'check-and-test' }}
         shell: bash
         env:
-          PACKAGE_VERSION: ${{ inputs.package_version || '0.181.0' }}
+          PACKAGE_VERSION_INPUT: ${{ inputs.package_version || 'auto' }}
         run: |
           set -euo pipefail
           python3 - << 'PY'
-          import os, re
+          import json, os, re, subprocess
           from pathlib import Path
 
-          version = os.environ["PACKAGE_VERSION"].strip()
-          assert re.fullmatch(r"\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?", version), f"Invalid version: {version}"
-          path = Path("Cargo.toml")
-          text = path.read_text(encoding="utf-8")
-          new_text, count = re.subn(
-              r'(\[workspace\.package\]\nversion\s*=\s*)"[^"]+"',
-              rf'\g<1>"{version}"',
-              text,
-              count=1,
-          )
-          assert count == 1, "Failed to locate [workspace.package] version in codex-rs/Cargo.toml"
-          path.write_text(new_text, encoding="utf-8")
-          print(f"Stamped codex-rs/Cargo.toml [workspace.package] version = {version}")
+          cargo_path = Path("Cargo.toml")
+          cargo_text = cargo_path.read_text(encoding="utf-8")
+          m_cur = re.search(r'\[workspace\.package\]\nversion\s*=\s*"([^"]+)"', cargo_text)
+          assert m_cur, "Failed to locate [workspace.package] version in codex-rs/Cargo.toml"
+          current_ver = m_cur.group(1)
+
+          requested = os.environ.get("PACKAGE_VERSION_INPUT", "auto").strip()
+          source = "manual input"
+          resolved = requested
+
+          def parse_tag_ver(tag: str):
+              m = re.fullmatch(r"rust-v(\d+)\.(\d+)\.(\d+)(?:-alpha\.(\d+))?", tag)
+              if not m:
+                  return None
+              major, minor, patch, alpha = int(m[1]), int(m[2]), int(m[3]), m[4]
+              return (major, minor, patch, 1 if alpha is None else 0, int(alpha) if alpha is not None else 0)
+
+          def derive_from_upstream_tags() -> str | None:
+              ancestors = subprocess.check_output(
+                  ["git", "rev-list", "--first-parent", "-n", "100", "HEAD"], text=True
+              ).splitlines()
+              ancestor_rank = {sha: i for i, sha in enumerate(ancestors)}
+
+              # List upstream release tags (fast ls-remote) and fetch only the newest 80 tag commits (depth=2)
+              # so we can match each tag or its parent commit against HEAD's upstream base commit.
+              upstream = "https://github.com/openai/codex.git"
+              ls_out = subprocess.check_output(
+                  ["git", "ls-remote", "--tags", "--refs", upstream, "refs/tags/rust-v*"],
+                  text=True,
+                  timeout=30,
+              )
+              parsed_tags = []
+              for line in ls_out.splitlines():
+                  sha, ref = line.split("\t")
+                  tag = ref.removeprefix("refs/tags/")
+                  ver = parse_tag_ver(tag)
+                  if ver:
+                      parsed_tags.append((ver, tag, sha))
+              parsed_tags.sort(reverse=True)
+              recent = parsed_tags[:80]
+              if not recent:
+                  return None
+
+              refspecs = [f"refs/tags/{tag}:refs/tags/{tag}" for _, tag, _ in recent]
+              subprocess.run(
+                  ["git", "fetch", "--no-tags", "--filter=blob:none", "--depth=2", upstream, *refspecs],
+                  check=False,
+                  timeout=60,
+              )
+
+              candidates = []
+              for ver, tag, _ in recent:
+                  obj_res = subprocess.run(
+                      ["git", "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if obj_res.returncode != 0:
+                      continue
+                  obj = obj_res.stdout.strip()
+                  if obj in ancestor_rank:
+                      candidates.append((ancestor_rank[obj], tuple(-x for x in ver), tag))
+                      continue
+                  par_res = subprocess.run(
+                      ["git", "rev-parse", "--verify", f"{obj}^"],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if par_res.returncode == 0:
+                      parent = par_res.stdout.strip()
+                      if parent in ancestor_rank:
+                          candidates.append((ancestor_rank[parent], tuple(-x for x in ver), tag))
+
+              if not candidates:
+                  return None
+              candidates.sort()
+              return candidates[0][2].removeprefix("rust-v")
+
+          def derive_from_bundled_models() -> str:
+              models_path = Path("models-manager/models.json")
+              data = json.loads(models_path.read_text(encoding="utf-8"))
+              vers = [
+                  tuple(int(x) for x in item["minimal_client_version"].split("."))
+                  for item in data.get("models", [])
+                  if item.get("minimal_client_version")
+              ]
+              assert vers, "No minimal_client_version found in models-manager/models.json"
+              return ".".join(str(x) for x in max(vers))
+
+          if not requested or requested == "auto":
+              if current_ver != "0.0.0":
+                  resolved = current_ver
+                  source = "codex-rs/Cargo.toml"
+              else:
+                  try:
+                      tag_ver = derive_from_upstream_tags()
+                  except Exception as exc:
+                      print(f"::warning::Failed to derive version from upstream tags: {exc}")
+                      tag_ver = None
+                  if tag_ver:
+                      resolved = tag_ver
+                      source = "nearest upstream rust-v* tag"
+                  else:
+                      resolved = derive_from_bundled_models()
+                      source = "bundled models-manager/models.json max minimal_client_version"
+
+          assert re.fullmatch(r"\d+\.\d+\.\d+([-.][0-9A-Za-z.]+)?", resolved), f"Invalid version: {resolved}"
+          assert not resolved.startswith("0.0.0"), f"Refusing placeholder version: {resolved}"
+
+          if resolved != current_ver:
+              new_text, count = re.subn(
+                  r'(\[workspace\.package\]\nversion\s*=\s*)"[^"]+"',
+                  rf'\g<1>"{resolved}"',
+                  cargo_text,
+                  count=1,
+              )
+              assert count == 1, "Failed to update [workspace.package] version"
+              cargo_path.write_text(new_text, encoding="utf-8")
+
+          print(f"Resolved package version = {resolved} (source: {source})")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env_f:
+              env_f.write(f"RESOLVED_PACKAGE_VERSION={resolved}\n")
           PY
 
       - name: Configure release profile overrides for GitHub runner RAM/time
@@ -357,7 +467,7 @@ jobs:
 
           cat > "${stage}/BUILD_INFO.txt" <<EOF
           commit=$(git rev-parse HEAD)
-          version=${{ inputs.package_version || '0.181.0' }}
+          version=${RESOLVED_PACKAGE_VERSION}
           mode=${{ inputs.mode }}
           target=${TARGET_MUSL}
           bwrap_sha256=${CODEX_BWRAP_SHA256}
